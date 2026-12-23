@@ -1,7 +1,10 @@
 package com.nova.player
 
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.os.Bundle
 import android.webkit.*
@@ -20,6 +23,27 @@ import androidx.webkit.WebViewAssetLoader
 class MainActivity : Activity() {
     private lateinit var web: WebView
     private var pick: ValueCallback<Array<Uri>>? = null
+    private var mediaReceiverRegistered = false
+    private var notificationPermissionRequested = false
+    private val mediaControlReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val nativeAction = intent.getStringExtra(PlaybackService.EXTRA_CONTROL) ?: return
+            val action = when (nativeAction) {
+                PlaybackService.ACTION_PLAY -> "play"
+                PlaybackService.ACTION_PAUSE -> "pause"
+                PlaybackService.ACTION_PREVIOUS -> "previous"
+                PlaybackService.ACTION_NEXT -> "next"
+                PlaybackService.ACTION_SEEK -> "seekto"
+                else -> return
+            }
+            val detail = JSONObject().put("action", action)
+            if (intent.hasExtra(PlaybackService.EXTRA_SEEK_POSITION)) {
+                detail.put("seekTime", intent.getLongExtra(PlaybackService.EXTRA_SEEK_POSITION, 0L) / 1000.0)
+            }
+            val event = "window.dispatchEvent(new CustomEvent('novaMediaAction',{detail:JSON.parse(${JSONObject.quote(detail.toString())})}))"
+            web.evaluateJavascript(event, null)
+        }
+    }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -47,7 +71,55 @@ class MainActivity : Activity() {
         }
         web.addJavascriptInterface(this, "Phone")
         setContentView(web)
+        val filter = IntentFilter(PlaybackService.ACTION_MEDIA_CONTROL)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(mediaControlReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        else registerReceiver(mediaControlReceiver, filter)
+        mediaReceiverRegistered = true
         web.loadUrl("https://appassets.androidplatform.net/assets/index.html")
+    }
+
+    @JavascriptInterface
+    fun updateMediaSession(
+        title: String,
+        artist: String,
+        album: String,
+        artworkBase64: String,
+        artworkUpdated: Boolean,
+        phoneId: String,
+        playing: Boolean,
+        duration: Double,
+        position: Double
+    ) {
+        if (playing && Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !notificationPermissionRequested
+        ) {
+            notificationPermissionRequested = true
+            runOnUiThread { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3) }
+        }
+        val intent = Intent(this, PlaybackService::class.java).apply {
+            action = PlaybackService.ACTION_UPDATE
+            putExtra(PlaybackService.EXTRA_TITLE, title)
+            putExtra(PlaybackService.EXTRA_ARTIST, artist)
+            putExtra(PlaybackService.EXTRA_ALBUM, album)
+            putExtra(PlaybackService.EXTRA_ARTWORK, artworkBase64)
+            putExtra(PlaybackService.EXTRA_ARTWORK_UPDATED, artworkUpdated)
+            putExtra(PlaybackService.EXTRA_PHONE_ID, phoneId)
+            putExtra(PlaybackService.EXTRA_PLAYING, playing)
+            putExtra(PlaybackService.EXTRA_DURATION, duration)
+            putExtra(PlaybackService.EXTRA_POSITION, position)
+        }
+        runOnUiThread {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
+            else startService(intent)
+        }
+    }
+
+    @JavascriptInterface
+    fun clearMediaSession() {
+        runOnUiThread {
+            startService(Intent(this, PlaybackService::class.java).setAction(PlaybackService.ACTION_CLEAR))
+        }
     }
 
     private val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
@@ -70,7 +142,7 @@ class MainActivity : Activity() {
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
-        if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) web.evaluateJavascript("scanPhone()", null)
+        if (code == 2 && results.firstOrNull() == PackageManager.PERMISSION_GRANTED) web.evaluateJavascript("scanPhone()", null)
     }
 
     private fun phoneFile(url: Uri): WebResourceResponse? {
@@ -104,5 +176,10 @@ class MainActivity : Activity() {
         web.evaluateJavascript("(()=>{const n=document.getElementById('now');const b=n.hidden?document.querySelector('#view .top button'):document.getElementById('back');if(b){b.click();return true}return false})()") {
             if (it != "true") moveTaskToBack(true)
         }
+    }
+
+    override fun onDestroy() {
+        if (mediaReceiverRegistered) unregisterReceiver(mediaControlReceiver)
+        super.onDestroy()
     }
 }

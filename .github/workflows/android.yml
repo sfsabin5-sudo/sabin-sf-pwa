@@ -1,38 +1,27 @@
 name: Build Nova Music Player APK
 
 on:
-  workflow_dispatch:
   push:
-    branches: [ "main" ]
-    paths:
-      - "app/**"
-      - "build.gradle.kts"
-      - "settings.gradle.kts"
-      - "gradle.properties"
-      - ".github/workflows/android.yml"
+    branches: [ main ]
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
       - name: Generate Android launcher icons
         run: |
-          python3 -c "import PIL" 2>/dev/null || pip install --quiet Pillow
           python3 - <<'EOF'
+          import os
           from pathlib import Path
           from PIL import Image
 
-                    candidates = [
-              Path("file_00000000075f48211897cc4654ea98d3b.png"),
-              *sorted(Path(".").glob("file_*4ea98d3b*.png")),
-              *sorted(Path(".").glob("*.png")),
-          ]
-          src = next((p for p in candidates if p.is_file()), None)
-          if src is None:
-              raise FileNotFoundError("No PNG icon found in repo root")
+          src = Path("file_00000000075f48211897cc4654ea98d3b.png")
+          if not src.exists():
+              raise FileNotFoundError("Logo PNG not found at repo root")
 
           sizes = {
               "mipmap-mdpi": 48,
@@ -42,50 +31,32 @@ jobs:
               "mipmap-xxxhdpi": 192,
           }
 
-          for anydpi in Path("app/src/main/res").glob("mipmap-anydpi*"):
-              for name in ("ic_launcher.xml", "ic_launcher_round.xml"):
-                  p = anydpi / name
-                  if p.exists():
-                      p.unlink()
-
-          with Image.open(src) as img:
-              img = img.convert("RGBA")
-              for folder, size in sizes.items():
-                  out_dir = Path("app/src/main/res") / folder
-                  out_dir.mkdir(parents=True, exist_ok=True)
-                  resized = img.resize((size, size), Image.Resampling.LANCZOS)
-                  resized.save(out_dir / "ic_launcher.png", format="PNG")
-                  resized.save(out_dir / "ic_launcher_round.png", format="PNG")
+          img = Image.open(src).convert("RGBA")
+          for folder, size in sizes.items():
+              out_dir = Path("app/src/main/res") / folder
+              out_dir.mkdir(parents=True, exist_ok=True)
+              img.resize((size, size), Image.Resampling.LANCZOS).save(
+                  out_dir / "ic_launcher.png"
+              )
           EOF
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
           java-version: "17"
+          distribution: "temurin"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Verify required project files
-        run: |
-          test -f app/src/main/AndroidManifest.xml
-          test -f app/src/main/assets/index.html
-          ls -lh app/src/main/AndroidManifest.xml app/src/main/assets/index.html
-
       - name: Grant execute permission for gradlew
-        run: chmod +x ./gradlew || true
+        run: chmod +x gradlew
 
       - name: Build Debug APK
-        run: |
-          if [ -x ./gradlew ]; then
-            ./gradlew assembleDebug --stacktrace
-          else
-            gradle assembleDebug --stacktrace
-          fi
+        run: ./gradlew assembleDebug
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: nova-music-player-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
+          name: app-debug
+          path: app/build/outputs/apk/debug/app-debug.apk

@@ -15,10 +15,8 @@ import android.media.session.PlaybackState
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
-import android.provider.MediaStore
 import android.util.Base64
 import android.util.Log
-import android.util.Size
 
 class PlaybackService : Service() {
     private lateinit var mediaSession: MediaSession
@@ -32,6 +30,7 @@ class PlaybackService : Service() {
     private var position = 0L
     private var artwork: Bitmap? = null
     private var playbackWakeLock: PowerManager.WakeLock? = null
+    private var mediaSessionReleased = false
 
     override fun onCreate() {
         super.onCreate()
@@ -46,6 +45,10 @@ class PlaybackService : Service() {
                 }
             )
         }
+        createMediaSession()
+    }
+
+    private fun createMediaSession() {
         mediaSession = MediaSession(this, "NovaPlayer").apply {
             setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS or MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS)
             setCallback(object : MediaSession.Callback() {
@@ -58,66 +61,75 @@ class PlaybackService : Service() {
                 }
             })
         }
+        mediaSessionReleased = false
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_UPDATE && mediaSessionReleased) createMediaSession()
+        var notificationChanged = true
         when (intent?.action) {
-            ACTION_UPDATE -> updatePlayback(intent)
+            ACTION_UPDATE -> notificationChanged = updatePlayback(intent)
             ACTION_CLEAR -> {
-                playing = false
-                updateWakeLock()
-                mediaSession.setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_NONE, 0, 0f).build())
-                mediaSession.setMetadata(MediaMetadata.Builder().build())
-                mediaSession.isActive = false
-                if (foregroundStarted) stopForeground(STOP_FOREGROUND_REMOVE)
-                notificationManager.cancel(NOTIFICATION_ID)
-                foregroundStarted = false
+                stopPlaybackAndReleaseSession(notifyWebView = false)
                 stopSelf(startId)
                 return START_NOT_STICKY
             }
-            ACTION_PLAY, ACTION_PAUSE, ACTION_PREVIOUS, ACTION_NEXT ->
+            ACTION_PLAY, ACTION_PAUSE, ACTION_PREVIOUS, ACTION_NEXT -> {
                 sendControl(intent.action!!)
+                return START_NOT_STICKY
+            }
+            else -> return START_NOT_STICKY
         }
-        val notification = buildNotification()
         if (!foregroundStarted) {
+            val notification = buildNotification()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
             foregroundStarted = true
-        } else {
-            notificationManager.notify(NOTIFICATION_ID, notification)
+        } else if (notificationChanged) {
+            notificationManager.notify(NOTIFICATION_ID, buildNotification())
         }
         return START_NOT_STICKY
     }
 
-    private fun updatePlayback(intent: Intent) {
-        title = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "Nova Player" }
-        artist = intent.getStringExtra(EXTRA_ARTIST).orEmpty()
-        album = intent.getStringExtra(EXTRA_ALBUM).orEmpty()
-        playing = intent.getBooleanExtra(EXTRA_PLAYING, false)
-        duration = (intent.getDoubleExtra(EXTRA_DURATION, 0.0) * 1000).toLong().coerceAtLeast(0)
+    private fun updatePlayback(intent: Intent): Boolean {
+        val nextTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "Nova Player" }
+        val nextArtist = intent.getStringExtra(EXTRA_ARTIST).orEmpty()
+        val nextAlbum = intent.getStringExtra(EXTRA_ALBUM).orEmpty()
+        val nextPlaying = intent.getBooleanExtra(EXTRA_PLAYING, false)
+        val nextDuration = (intent.getDoubleExtra(EXTRA_DURATION, 0.0) * 1000).toLong().coerceAtLeast(0)
+        val metadataChanged = nextTitle != title || nextArtist != artist || nextAlbum != album ||
+            nextDuration != duration || intent.getBooleanExtra(EXTRA_ARTWORK_UPDATED, false)
+        val notificationChanged = nextTitle != title || nextArtist != artist || nextAlbum != album ||
+            nextPlaying != playing || intent.getBooleanExtra(EXTRA_ARTWORK_UPDATED, false)
+        title = nextTitle
+        artist = nextArtist
+        album = nextAlbum
+        playing = nextPlaying
+        duration = nextDuration
         position = (intent.getDoubleExtra(EXTRA_POSITION, 0.0) * 1000).toLong().coerceAtLeast(0)
         updateWakeLock()
 
         if (intent.getBooleanExtra(EXTRA_ARTWORK_UPDATED, false)) {
             artwork = decodeArtwork(
-                intent.getStringExtra(EXTRA_ARTWORK).orEmpty(),
-                intent.getStringExtra(EXTRA_PHONE_ID).orEmpty()
+                intent.getStringExtra(EXTRA_ARTWORK).orEmpty()
             )
         }
 
-        val metadata = MediaMetadata.Builder()
-            .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-            .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
-            .putString(MediaMetadata.METADATA_KEY_ALBUM, album)
-            .putLong(MediaMetadata.METADATA_KEY_DURATION, duration)
-        artwork?.let {
-            metadata.putBitmap(MediaMetadata.METADATA_KEY_ART, it)
-            metadata.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it)
+        if (metadataChanged) {
+            val metadata = MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, album)
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, duration)
+            artwork?.let {
+                metadata.putBitmap(MediaMetadata.METADATA_KEY_ART, it)
+                metadata.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it)
+            }
+            mediaSession.setMetadata(metadata.build())
         }
-        mediaSession.setMetadata(metadata.build())
 
         val actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
             PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_PREVIOUS or
@@ -133,6 +145,7 @@ class PlaybackService : Service() {
                 .build()
         )
         mediaSession.isActive = true
+        return notificationChanged
     }
 
     private fun updateWakeLock() {
@@ -141,7 +154,7 @@ class PlaybackService : Service() {
         else if (!playing && wakeLock.isHeld) wakeLock.release()
     }
 
-    private fun decodeArtwork(base64: String, phoneId: String): Bitmap? {
+    private fun decodeArtwork(base64: String): Bitmap? {
         if (base64.isNotBlank()) {
             return try {
                 val bytes = Base64.decode(base64, Base64.DEFAULT)
@@ -151,14 +164,7 @@ class PlaybackService : Service() {
                 null
             }
         }
-        val id = phoneId.toLongOrNull() ?: return null
-        return try {
-            val uri = android.content.ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
-            contentResolver.loadThumbnail(uri, Size(512, 512), null)
-        } catch (error: Exception) {
-            Log.w(TAG, "Unable to load artwork for media item $id", error)
-            null
-        }
+        return null
     }
 
     private fun sendControl(action: String, seekPosition: Long? = null) {
@@ -210,13 +216,38 @@ class PlaybackService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        stopPlaybackAndReleaseSession()
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
-        playbackWakeLock?.takeIf { it.isHeld }?.release()
+        stopPlaybackAndReleaseSession()
+        super.onDestroy()
+    }
+
+    private fun stopPlaybackAndReleaseSession(notifyWebView: Boolean = true) {
+        if (mediaSessionReleased) return
+        if (notifyWebView) sendControl(ACTION_STOP_PLAYBACK)
+        playing = false
+        updateWakeLock()
+        mediaSession.setPlaybackState(
+            PlaybackState.Builder().setState(PlaybackState.STATE_NONE, 0, 0f).build()
+        )
+        mediaSession.setMetadata(MediaMetadata.Builder().build())
         mediaSession.isActive = false
         mediaSession.release()
+        mediaSessionReleased = true
         if (foregroundStarted) stopForeground(STOP_FOREGROUND_REMOVE)
         notificationManager.cancel(NOTIFICATION_ID)
-        super.onDestroy()
+        foregroundStarted = false
+        title = "Nova Player"
+        artist = ""
+        album = ""
+        duration = 0L
+        position = 0L
+        artwork = null
     }
 
     companion object {
@@ -228,6 +259,7 @@ class PlaybackService : Service() {
         const val ACTION_PREVIOUS = "com.nova.player.PREVIOUS"
         const val ACTION_NEXT = "com.nova.player.NEXT"
         const val ACTION_SEEK = "com.nova.player.SEEK"
+        const val ACTION_STOP_PLAYBACK = "com.nova.player.STOP_PLAYBACK"
         const val EXTRA_CONTROL = "control"
         const val EXTRA_SEEK_POSITION = "seekPosition"
         const val EXTRA_TITLE = "title"
@@ -235,7 +267,6 @@ class PlaybackService : Service() {
         const val EXTRA_ALBUM = "album"
         const val EXTRA_ARTWORK = "artwork"
         const val EXTRA_ARTWORK_UPDATED = "artworkUpdated"
-        const val EXTRA_PHONE_ID = "phoneId"
         const val EXTRA_PLAYING = "playing"
         const val EXTRA_DURATION = "duration"
         const val EXTRA_POSITION = "position"

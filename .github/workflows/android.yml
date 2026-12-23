@@ -18,7 +18,37 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+      - name: Generate Android launcher icons
+        run: |
+          python3 -c "import PIL" 2>/dev/null || pip install --quiet Pillow
+          python3 - <<'EOF'
+          from pathlib import Path
+          from PIL import Image
 
+          src = Path("file_00000000075f48211897cc4654ea98d3b.png")
+          sizes = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
+
+          for anydpi in Path("app/src/main/res").glob("mipmap-anydpi*"):
+              for name in ("ic_launcher.xml", "ic_launcher_round.xml"):
+                  p = anydpi / name
+                  if p.exists():
+                      p.unlink()
+
+          with Image.open(src) as img:
+              img = img.convert("RGBA")
+              for folder, size in sizes.items():
+                  out_dir = Path("app/src/main/res") / folder
+                  out_dir.mkdir(parents=True, exist_ok=True)
+                  resized = img.resize((size, size), Image.Resampling.LANCZOS)
+                  resized.save(out_dir / "ic_launcher.png", format="PNG")
+                  resized.save(out_dir / "ic_launcher_round.png", format="PNG")
+          EOF
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:

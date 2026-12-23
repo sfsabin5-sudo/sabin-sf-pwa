@@ -12,14 +12,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install Pillow
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pil
+
       - name: Generate Android launcher icons
         run: |
           python3 - <<'EOF'
-          import os
           from pathlib import Path
           from PIL import Image
 
-          src = Path("file_00000000075f48211897cc4654ea98d3b.png")
+          src = Path("file_0000000075f48211897cc4654ea98d3b.png")
           if not src.exists():
               raise FileNotFoundError("Logo PNG not found at repo root")
 
@@ -48,12 +52,11 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
+        with:
+          gradle-version: "8.9"
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug
+        run: gradle assembleDebug
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

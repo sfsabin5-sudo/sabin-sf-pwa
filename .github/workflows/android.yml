@@ -19,6 +19,10 @@ jobs:
 
       - name: Generate Android launcher icons
         run: |
+          rm -f \
+            app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml \
+            app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+
           python3 - <<'EOF'
           from pathlib import Path
           from PIL import Image
@@ -39,9 +43,9 @@ jobs:
           for folder, size in sizes.items():
               out_dir = Path("app/src/main/res") / folder
               out_dir.mkdir(parents=True, exist_ok=True)
-              img.resize((size, size), Image.Resampling.LANCZOS).save(
-                  out_dir / "ic_launcher.png"
-              )
+              resized = img.resize((size, size), Image.Resampling.LANCZOS)
+              for icon_name in ("ic_launcher.png", "ic_launcher_round.png"):
+                  resized.save(out_dir / icon_name)
           EOF
 
       - name: Set up JDK 17

@@ -9,15 +9,9 @@ import android.net.Uri
 import android.os.Bundle
 import android.webkit.*
 import android.Manifest
-import android.content.ContentUris
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
 import android.os.Build
-import android.provider.MediaStore.Audio.Media
-import android.util.Size
-import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import androidx.webkit.WebViewAssetLoader
 
 class MainActivity : Activity() {
@@ -34,6 +28,7 @@ class MainActivity : Activity() {
                 PlaybackService.ACTION_PREVIOUS -> "previous"
                 PlaybackService.ACTION_NEXT -> "next"
                 PlaybackService.ACTION_SEEK -> "seekto"
+                PlaybackService.ACTION_STOP_PLAYBACK -> "cleanup"
                 else -> return
             }
             val detail = JSONObject().put("action", action)
@@ -54,7 +49,7 @@ class MainActivity : Activity() {
         web.settings.domStorageEnabled = true
         web.settings.mediaPlaybackRequiresUserGesture = false
         web.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest) = phoneFile(r.url) ?: assets.shouldInterceptRequest(r.url)
+            override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest) = assets.shouldInterceptRequest(r.url)
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) = true
         }
         web.webChromeClient = object : WebChromeClient() {
@@ -85,7 +80,6 @@ class MainActivity : Activity() {
         album: String,
         artworkBase64: String,
         artworkUpdated: Boolean,
-        phoneId: String,
         playing: Boolean,
         duration: Double,
         position: Double
@@ -104,7 +98,6 @@ class MainActivity : Activity() {
             putExtra(PlaybackService.EXTRA_ALBUM, album)
             putExtra(PlaybackService.EXTRA_ARTWORK, artworkBase64)
             putExtra(PlaybackService.EXTRA_ARTWORK_UPDATED, artworkUpdated)
-            putExtra(PlaybackService.EXTRA_PHONE_ID, phoneId)
             putExtra(PlaybackService.EXTRA_PLAYING, playing)
             putExtra(PlaybackService.EXTRA_DURATION, duration)
             putExtra(PlaybackService.EXTRA_POSITION, position)
@@ -120,43 +113,6 @@ class MainActivity : Activity() {
         runOnUiThread {
             startService(Intent(this, PlaybackService::class.java).setAction(PlaybackService.ACTION_CLEAR))
         }
-    }
-
-    private val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
-        else Manifest.permission.READ_EXTERNAL_STORAGE
-
-    @JavascriptInterface
-    fun songs(): String {
-        val out = JSONArray()
-        if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
-            runOnUiThread { requestPermissions(arrayOf(permission), 2) }
-            return out.toString()
-        }
-        val cols = arrayOf(Media._ID, Media.TITLE, Media.ARTIST, Media.ALBUM, Media.DISPLAY_NAME, Media.SIZE)
-        contentResolver.query(Media.EXTERNAL_CONTENT_URI, cols,
-            "${Media.IS_MUSIC} != 0 OR ${Media.DATA} LIKE '%/Download/%'", null, "${Media.DATE_ADDED} ASC")?.use { c ->
-            while (c.moveToNext()) out.put(JSONObject().put("id", c.getLong(0)).put("title", c.getString(1))
-                .put("artist", c.getString(2)).put("album", c.getString(3)).put("name", c.getString(4)).put("size", c.getLong(5)))
-        }
-        return out.toString()
-    }
-
-    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
-        if (code == 2 && results.firstOrNull() == PackageManager.PERMISSION_GRANTED) web.evaluateJavascript("scanPhone()", null)
-    }
-
-    private fun phoneFile(url: Uri): WebResourceResponse? {
-        val kind = url.pathSegments.firstOrNull()
-        if (kind != "song" && kind != "art") return null
-        return runCatching {
-            val uri = ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, url.lastPathSegment!!.toLong())
-            if (kind == "song") WebResourceResponse(contentResolver.getType(uri) ?: "audio/mpeg", null, contentResolver.openInputStream(uri))
-            else {
-                val bytes = ByteArrayOutputStream()
-                contentResolver.loadThumbnail(uri, Size(320, 320), null).compress(Bitmap.CompressFormat.JPEG, 85, bytes)
-                WebResourceResponse("image/jpeg", null, bytes.toByteArray().inputStream())
-            }
-        }.getOrElse { WebResourceResponse("text/plain", "utf-8", 404, "Not found", emptyMap(), "".byteInputStream()) }
     }
 
     @Deprecated("Deprecated in Java")
@@ -179,7 +135,12 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (isFinishing) {
+            web.evaluateJavascript("window.dispatchEvent(new Event('novaNativeCleanup'))", null)
+            stopService(Intent(this, PlaybackService::class.java))
+        }
         if (mediaReceiverRegistered) unregisterReceiver(mediaControlReceiver)
+        if (isFinishing) web.destroy()
         super.onDestroy()
     }
 }

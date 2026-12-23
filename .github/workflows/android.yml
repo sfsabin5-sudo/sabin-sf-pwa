@@ -25,7 +25,15 @@ jobs:
           from pathlib import Path
           from PIL import Image
 
-          src = Path("file_00000000075f48211897cc4654ea98d3b.png")
+                    candidates = [
+              Path("file_00000000075f48211897cc4654ea98d3b.png"),
+              *sorted(Path(".").glob("file_*4ea98d3b*.png")),
+              *sorted(Path(".").glob("*.png")),
+          ]
+          src = next((p for p in candidates if p.is_file()), None)
+          if src is None:
+              raise FileNotFoundError("No PNG icon found in repo root")
+
           sizes = {
               "mipmap-mdpi": 48,
               "mipmap-hdpi": 72,

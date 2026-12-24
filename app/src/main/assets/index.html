@@ -19,7 +19,7 @@ button,label.pick{font:inherit;color:inherit;padding:12px 16px;cursor:pointer;di
 #art:not(.has-art){display:grid;place-items:center;background:radial-gradient(circle at 35% 28%,#566174,#252b38 68%,#171b24);color:#ffffffa8}
 #art:not(.has-art)::before{content:'♫';font:normal clamp(4rem,20vw,7rem) system-ui,sans-serif;text-shadow:0 4px 18px #0008}
 #art.still{border-radius:32px}
-@keyframes spin{to{transform:translate3d(0,0,0) rotate(calc(360deg + var(--art-tilt,0deg))) scale(.85)}}
+@keyframes spin{to{transform:translate3d(0,0,0) rotate(calc(360deg + var(--art-tilt,0deg))) scale(1)}}
 h1{font-size:1.35rem;margin:0;overflow-wrap:anywhere}p{margin:6px 0 16px;opacity:.7}
 .panel{padding:14px 16px;margin-bottom:14px}
 input[type=range]{width:100%;accent-color:var(--accent)}
@@ -36,6 +36,7 @@ nav{display:flex}nav button{flex:1;background:none;border:0;padding:12px 2px;fon
 [hidden]{display:none!important}
 svg{width:24px;height:24px;fill:currentColor;vertical-align:middle}
 .th{width:48px;height:48px;flex:none;border-radius:12px;background:#ffffff1a center/cover;display:grid;place-items:center}
+.album-group-row{width:100%;background:none;border:0;color:inherit;text-align:left;font:inherit;cursor:pointer}
 .th:not(.has-art)::before{content:'♫';font:normal 1.5rem system-ui;color:#ffffff99}
 #mi.has-art::before,.row2 .th.has-art::before,#xtra .th.has-art::before{content:none}
 #mini{opacity:0;transform:translateY(8px);transition:transform 240ms ease,opacity 240ms ease}
@@ -322,7 +323,7 @@ dbReady.catch(error=>console.error('Unable to load local music storage',error));
 </script>
 <div id='aurora'></div>
 <style>
-#art{animation:none!important;transform:translate3d(0,0,0) rotate(var(--art-tilt,0deg)) scale(.85);will-change:transform;backface-visibility:hidden}
+#art{animation:none!important;transform:translate3d(0,0,0) rotate(var(--art-tilt,0deg));will-change:transform;backface-visibility:hidden}
 #art.spin-enabled{animation:spin var(--art-spin-duration,48s) linear infinite paused!important}
 #art.spin-enabled.rotating{animation-play-state:running!important}
 #aurora{position:fixed;inset:-15%;pointer-events:none;filter:none;opacity:.4;background:radial-gradient(40% 40% at 25% 25%,var(--accent),transparent 70%),radial-gradient(40% 40% at 75% 70%,var(--accent2,#c77dff),transparent 70%);animation:drift 22s ease-in-out infinite alternate}
@@ -588,7 +589,7 @@ playlists=v=>{
   v.append(n,h('button','Create playlist','glass panel',()=>{const k=n.value.trim();if(k){lists[k]??=[];write('lists',lists);n.blur();render()}}));
   for(const k in lists)menu(v,k,lists[k].length,()=>sub(k,x=>{x.append(h('button','Add current song','glass panel',()=>{if(cur&&!lists[k].includes(cur.id)){lists[k].push(cur.id);write('lists',lists);render()}}));rows(byId(lists[k]))}));
 };
-const groupPage=(title,key)=>sub(title,v=>{for(const n of [...new Set(songs.map(q=>q[key]))].sort()){const l=()=>songs.filter(q=>q[key]===n);menu(v,n,l().length,()=>songsOf(n,l))}});
+const groupPage=(title,key)=>sub(title,v=>{for(const n of [...new Set(songs.map(q=>q[key]))].sort()){const l=()=>songs.filter(q=>q[key]===n);if(key!=='album'){menu(v,n,l().length,()=>songsOf(n,l));continue}const b=h('button','','row2 album-group-row',()=>songsOf(n,l)),q=l().find(track=>resolveArtworkUrl(track.artwork)),th=h('div','','th'),url=resolveArtworkUrl(q?.artwork);if(url){setArtworkBackground(th,url);th.classList.add('has-art')}b.append(th,h('span',n),h('small',l().length+' songs'));v.append(b)}});
 pages.Home=v=>{
   const img=h('img','','homeimg');img.src=HOMEART;img.alt='A hooded traveller and a wolf watching the sunset';v.append(img);
   menu(v,'Add songs','',()=>$('files').click());
@@ -1057,8 +1058,8 @@ body.player-dragging #now,body.player-dragging #view{transition:none!important}
 @media(prefers-reduced-motion:reduce){
   *,*::before,*::after{scroll-behavior:auto!important;transition-duration:.01ms!important;animation-duration:.01ms!important;animation-iteration-count:1!important}
 }
-#now .art-frame{position:relative;z-index:1;width:min(92vw,38vh,380px);aspect-ratio:1;flex:none;padding:12%;overflow:visible;display:grid;place-items:center;isolation:isolate}
-#now #art{width:100%;height:100%;margin:0;aspect-ratio:auto;transform:translate3d(0,0,0) rotate(var(--art-tilt,0deg)) scale(.85)}
+#now .art-frame{position:relative;z-index:1;width:min(92vw,38vh,380px);aspect-ratio:1;flex:none;padding:0;overflow:visible;display:grid;place-items:center;isolation:isolate}
+#now #art{width:100%;height:100%;margin:0;aspect-ratio:auto;transform:translate3d(0,0,0) rotate(var(--art-tilt,0deg))}
 #now #title,#now #artist{position:relative;z-index:2}
 .dock{display:block;transition:opacity 220ms ease,transform 260ms cubic-bezier(.22,1,.36,1)}
 body.np .dock{opacity:0;pointer-events:none;transform:translateY(12px)}

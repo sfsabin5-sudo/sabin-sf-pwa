@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.ContentUris
 import android.net.Uri
 import android.os.Bundle
 import android.webkit.*
@@ -17,16 +18,19 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.Log
+import android.util.Size
 import java.io.File
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONObject
 import org.json.JSONArray
 import androidx.webkit.WebViewAssetLoader
 
 class MainActivity : Activity() {
     private lateinit var web: WebView
+    private val artworkImportDiagnostics = AtomicInteger()
     private var pick: ValueCallback<Array<Uri>>? = null
     private var mediaReceiverRegistered = false
     private var notificationPermissionRequested = false
@@ -58,6 +62,7 @@ class MainActivity : Activity() {
         val assets = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .addPathHandler("/local-audio/", WebViewAssetLoader.InternalStoragePathHandler(this, deviceAudioCache))
+            .addPathHandler("/artwork/", WebViewAssetLoader.InternalStoragePathHandler(this, File(cacheDir, "artwork")))
             .build()
         web = WebView(this)
         web.settings.javaScriptEnabled = true
@@ -68,6 +73,11 @@ class MainActivity : Activity() {
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) = true
         }
         web.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                Log.i("NovaWeb", message.message())
+                return true
+            }
+
             override fun onShowFileChooser(v: WebView, callback: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean {
                 pick?.onReceiveValue(null)
                 pick = callback
@@ -137,13 +147,15 @@ class MainActivity : Activity() {
                     val durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
                     val sizeColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
                     val mimeColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
+                    var scannedTracks = 0
+                    var tracksWithArtwork = 0
                     while (cursor.moveToNext()) {
                         val uri = Uri.withAppendedPath(
                             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                             cursor.getString(idColumn)
                         )
                         val name = cursor.getString(nameColumn) ?: "audio"
-                        val albumId = cursor.getLong(albumIdColumn)
+                        val albumId = if (cursor.isNull(albumIdColumn)) -1L else cursor.getLong(albumIdColumn)
                         val metadata = readTrackMetadata(
                             uri,
                             cleanMetadata(cursor.getString(titleColumn), name.substringBeforeLast('.')),
@@ -163,11 +175,22 @@ class MainActivity : Activity() {
                             .put("duration", cursor.getLong(durationColumn))
                             .put("size", cursor.getLong(sizeColumn))
                             .put("mimeType", cursor.getString(mimeColumn) ?: contentResolver.getType(uri) ?: "audio/*")
-                        metadata.artwork?.let {
-                            item.put("art", "data:image/jpeg;base64,${Base64.encodeToString(it, Base64.NO_WRAP)}")
+                            .put("artwork", metadata.artwork ?: "")
+                            .put("artworkSource", metadata.artworkSource)
+                        scannedTracks++
+                        if (!metadata.artwork.isNullOrBlank()) tracksWithArtwork++
+                        if (scannedTracks <= 3) {
+                            Log.i(
+                                "NovaArtwork",
+                                "MediaStore track #$scannedTracks keys=${jsonKeys(item)} artwork=${artworkStatus(metadata.artwork)} albumId=$albumId"
+                            )
                         }
                         tracks.put(item)
                     }
+                    Log.i(
+                        "NovaArtwork",
+                        "MediaStore artwork scan complete: tracks=$scannedTracks withArtwork=$tracksWithArtwork missing=${scannedTracks - tracksWithArtwork}"
+                    )
                 }
                 runOnUiThread {
                     if (isFinishing) return@runOnUiThread
@@ -230,8 +253,14 @@ class MainActivity : Activity() {
                 imported.put("title", metadata.title)
                     .put("artist", metadata.artist)
                     .put("album", metadata.album)
-                metadata.artwork?.let {
-                    imported.put("art", "data:image/jpeg;base64,${Base64.encodeToString(it, Base64.NO_WRAP)}")
+                    .put("artwork", metadata.artwork ?: "")
+                    .put("artworkSource", metadata.artworkSource)
+                val importNumber = artworkImportDiagnostics.incrementAndGet()
+                if (importNumber <= 3) {
+                    Log.i(
+                        "NovaArtwork",
+                        "Imported bridge track #$importNumber keys=${jsonKeys(imported)} artwork=${artworkStatus(metadata.artwork)}"
+                    )
                 }
                 runOnUiThread {
                     if (!isFinishing) {
@@ -268,7 +297,8 @@ class MainActivity : Activity() {
         val title: String,
         val artist: String,
         val album: String,
-        val artwork: ByteArray?
+        val artwork: String?,
+        val artworkSource: String
     )
 
     private fun readTrackMetadata(
@@ -304,31 +334,48 @@ class MainActivity : Activity() {
         var title = cleanMetadata(fallbackTitle, "Unknown title")
         var artist = cleanMetadata(fallbackArtist, "Unknown artist")
         var album = cleanMetadata(fallbackAlbum, "Unknown album")
-        var artwork: ByteArray? = null
-        val cachedArtwork = readCachedArtwork(cacheKey)
+        var artworkBytes: ByteArray? = null
+        val cachedArtworkUrl = readCachedArtworkUrl(cacheKey)
         val retriever = MediaMetadataRetriever()
         try {
             setDataSource(retriever)
             title = cleanMetadata(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE), title)
             artist = cleanMetadata(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST), artist)
             album = cleanMetadata(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM), album)
-            if (cachedArtwork == null) artwork = retriever.embeddedPicture
+            if (cachedArtworkUrl == null) artworkBytes = retriever.embeddedPicture
         } catch (error: Exception) {
             Log.w("NovaPlayer", "Unable to extract embedded tags for $cacheKey", error)
         } finally {
             retriever.release()
         }
-        var thumbnail = cachedArtwork ?: artwork?.let { cacheArtworkThumbnail(it, cacheKey) }
-        if (thumbnail == null && cachedArtwork == null && albumId >= 0) {
-            val albumArtUri = Uri.parse("content://media/external/audio/albumart/$albumId")
+        var artworkSource = if (cachedArtworkUrl != null) "cache" else ""
+        var artworkUrl = cachedArtworkUrl ?: artworkBytes?.let { cacheArtworkThumbnail(it, cacheKey) }
+        if (cachedArtworkUrl == null && artworkUrl != null) artworkSource = "embedded"
+        if (artworkUrl == null && albumId >= 0) {
+            val albumArtUri = ContentUris.withAppendedId(MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI, albumId)
             try {
-                artwork = contentResolver.openInputStream(albumArtUri)?.use { it.readBytes() }
+                val thumbnail = contentResolver.loadThumbnail(albumArtUri, Size(192, 192), null)
+                try {
+                    artworkUrl = cacheArtworkThumbnail(thumbnail, cacheKey)
+                    if (artworkUrl != null) artworkSource = "album-thumbnail"
+                } finally {
+                    thumbnail.recycle()
+                }
             } catch (error: Exception) {
-                Log.d("NovaPlayer", "No MediaStore album artwork for $cacheKey", error)
+                Log.d("NovaPlayer", "Unable to load MediaStore album thumbnail for $cacheKey", error)
             }
-            thumbnail = artwork?.let { cacheArtworkThumbnail(it, cacheKey) }
+            if (artworkUrl == null) {
+                try {
+                    contentResolver.openInputStream(albumArtUri)?.use { input ->
+                        artworkUrl = cacheArtworkThumbnail(input.readBytes(), cacheKey)
+                        if (artworkUrl != null) artworkSource = "album-stream"
+                    }
+                } catch (error: Exception) {
+                    Log.d("NovaPlayer", "No MediaStore album artwork for $cacheKey", error)
+                }
+            }
         }
-        return TrackMetadata(title, artist, album, thumbnail)
+        return TrackMetadata(title, artist, album, artworkUrl, artworkSource)
     }
 
     private fun cleanMetadata(value: String?, fallback: String): String {
@@ -339,35 +386,16 @@ class MainActivity : Activity() {
     }
 
     @Synchronized
-    private fun readCachedArtwork(cacheKey: String): ByteArray? {
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(cacheKey.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-        val cached = File(File(cacheDir, "artwork"), "$digest.jpg")
-        if (!cached.isFile) return null
-        return try {
-            cached.readBytes()
-        } catch (error: java.io.IOException) {
-            Log.w("NovaPlayer", "Unable to read cached artwork thumbnail", error)
-            cached.delete()
-            null
-        }
+    private fun readCachedArtworkUrl(cacheKey: String): String? {
+        val cached = artworkCacheFile(cacheKey)
+        return if (cached.isFile) artworkAssetUrl(cached.name) else null
     }
 
     @Synchronized
-    private fun cacheArtworkThumbnail(data: ByteArray, cacheKey: String): ByteArray? {
-        val directory = File(cacheDir, "artwork").apply { mkdirs() }
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(cacheKey.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-        val cached = File(directory, "$digest.jpg")
+    private fun cacheArtworkThumbnail(data: ByteArray, cacheKey: String): String? {
+        val cached = artworkCacheFile(cacheKey)
         if (cached.isFile) {
-            try {
-                return cached.readBytes()
-            } catch (error: java.io.IOException) {
-                Log.w("NovaPlayer", "Unable to read cached artwork thumbnail", error)
-                cached.delete()
-            }
+            return artworkAssetUrl(cached.name)
         }
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -380,27 +408,58 @@ class MainActivity : Activity() {
         }
         val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size, sample) ?: return null
         try {
-            val scaled = if (bitmap.width > 192 || bitmap.height > 192) {
-                val factor = minOf(192f / bitmap.width, 192f / bitmap.height)
-                Bitmap.createScaledBitmap(bitmap, (bitmap.width * factor).toInt(), (bitmap.height * factor).toInt(), true)
-            } else bitmap
-            val output = ByteArrayOutputStream()
-            if (!scaled.compress(Bitmap.CompressFormat.JPEG, 82, output)) return null
-            if (scaled !== bitmap) scaled.recycle()
-            val bytes = output.toByteArray()
-            val temporary = File(directory, "$digest.tmp")
-            try {
-                temporary.writeBytes(bytes)
-                if (!temporary.renameTo(cached)) temporary.delete()
-            } catch (error: java.io.IOException) {
-                Log.w("NovaPlayer", "Unable to cache artwork thumbnail", error)
-                temporary.delete()
-            }
-            return bytes
+            return writeArtworkThumbnail(bitmap, cached)
         } finally {
             bitmap.recycle()
         }
     }
+
+    @Synchronized
+    private fun cacheArtworkThumbnail(bitmap: Bitmap, cacheKey: String): String? {
+        val cached = artworkCacheFile(cacheKey)
+        if (cached.isFile) return artworkAssetUrl(cached.name)
+        return writeArtworkThumbnail(bitmap, cached)
+    }
+
+    private fun writeArtworkThumbnail(bitmap: Bitmap, cached: File): String? {
+        val scaled = if (bitmap.width > 192 || bitmap.height > 192) {
+            val factor = minOf(192f / bitmap.width, 192f / bitmap.height)
+            Bitmap.createScaledBitmap(bitmap, (bitmap.width * factor).toInt(), (bitmap.height * factor).toInt(), true)
+        } else bitmap
+        try {
+            val output = ByteArrayOutputStream()
+            if (!scaled.compress(Bitmap.CompressFormat.JPEG, 82, output)) return null
+            val temporary = File(cached.parentFile, "${cached.nameWithoutExtension}.tmp")
+            try {
+                temporary.writeBytes(output.toByteArray())
+                if (!temporary.renameTo(cached)) {
+                    temporary.delete()
+                    if (!cached.isFile) return null
+                }
+            } catch (error: java.io.IOException) {
+                Log.w("NovaPlayer", "Unable to cache artwork thumbnail", error)
+                temporary.delete()
+                return null
+            }
+            return artworkAssetUrl(cached.name)
+        } finally {
+            if (scaled !== bitmap) scaled.recycle()
+        }
+    }
+
+    private fun artworkCacheFile(cacheKey: String): File {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(cacheKey.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return File(File(cacheDir, "artwork").apply { mkdirs() }, "$digest.jpg")
+    }
+
+    private fun artworkAssetUrl(fileName: String) = "https://appassets.androidplatform.net/artwork/$fileName"
+
+    private fun jsonKeys(json: JSONObject): List<String> = json.keys().asSequence().toList().sorted()
+
+    private fun artworkStatus(artwork: String?) =
+        if (artwork.isNullOrBlank()) "empty" else "available"
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -416,7 +475,7 @@ class MainActivity : Activity() {
         title: String,
         artist: String,
         album: String,
-        artworkBase64: String,
+        artworkReference: String,
         artworkUpdated: Boolean,
         playing: Boolean,
         duration: Double,
@@ -434,6 +493,21 @@ class MainActivity : Activity() {
             putExtra(PlaybackService.EXTRA_TITLE, title)
             putExtra(PlaybackService.EXTRA_ARTIST, artist)
             putExtra(PlaybackService.EXTRA_ALBUM, album)
+            val artworkBase64 = when {
+                artworkReference.startsWith("data:image/") -> artworkReference.substringAfter(',', "")
+                artworkReference.startsWith("https://appassets.androidplatform.net/artwork/") -> {
+                    val fileName = artworkReference.substringAfterLast('/')
+                    if (fileName.matches(Regex("[a-f0-9]{64}\\.jpg"))) {
+                        try {
+                            Base64.encodeToString(File(File(cacheDir, "artwork"), fileName).readBytes(), Base64.NO_WRAP)
+                        } catch (error: java.io.IOException) {
+                            Log.w("NovaPlayer", "Unable to read artwork for the media session", error)
+                            ""
+                        }
+                    } else ""
+                }
+                else -> ""
+            }
             putExtra(PlaybackService.EXTRA_ARTWORK, artworkBase64)
             putExtra(PlaybackService.EXTRA_ARTWORK_UPDATED, artworkUpdated)
             putExtra(PlaybackService.EXTRA_PLAYING, playing)
